@@ -5,6 +5,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { 
   Product, Order, Blog, FAQ, Coupon, WebsiteSettings, User, Review, ActivityLog, Payment, Doctor, DoctorAppointment, DoctorPrescription, MembershipPlanPrice, Affiliate, AffiliateUser, AffiliateClick, AffiliateCommission, AffiliatePayout, AffiliateSettings
 } from './types.js';
@@ -15,7 +16,11 @@ import {
   isMysqlConfigured, initTables, query 
 } from './mysqlClient.js';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+// Resolve from this module rather than the current working directory. The
+// workspace dev command starts the backend from the repository root, while
+// `backend/data` is where the checked-in local product catalog lives.
+const BACKEND_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DATA_DIR = path.join(BACKEND_DIR, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 const INITIAL_ADMIN_USERS: User[] = [
