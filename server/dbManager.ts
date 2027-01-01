@@ -12,9 +12,10 @@ import {
 import { 
   INITIAL_PRODUCTS, INITIAL_BLOGS, INITIAL_FAQS, INITIAL_COUPONS, DEFAULT_SETTINGS, INITIAL_DOCTORS, INITIAL_APPOINTMENTS 
 } from './initialData.js';
-import { 
-  isMysqlConfigured, initTables, query 
+import {
+  isMysqlConfigured, initTables, query
 } from './mysqlClient.js';
+import { externalizeImages, isDataUrlImage } from './mediaStore.js';
 
 // Resolve from this module rather than the current working directory. The
 // workspace dev command starts the backend from the repository root, while
@@ -171,6 +172,33 @@ class DBManager {
   private data!: Schema;
   private lastMysqlSyncTime = 0;
   private syncInProgress = false;
+  private imageMigrationStarted = false;
+
+  /**
+   * One-time cleanup: moves Base64 product photos saved by earlier versions
+   * into the media store, leaving short URLs in the product rows. Only the
+   * image columns are written, so edits to other fields are never overwritten.
+   */
+  private async migrateProductImages(): Promise<void> {
+    const pending = this.data.products.filter(p =>
+      isDataUrlImage(p.mainImage) || (p.images || []).some(img => isDataUrlImage(img))
+    );
+    if (pending.length === 0) return;
+    console.log(`[Media] Moving Base64 images of ${pending.length} products into the media store...`);
+    for (const product of pending) {
+      const { value } = await externalizeImages({ mainImage: product.mainImage, images: product.images || [] });
+      if (isMysqlConfigured()) {
+        await query("UPDATE products SET mainImage = ?, images = ? WHERE id = ?", [value.mainImage, JSON.stringify(value.images), product.id]);
+      }
+      const current = this.data.products.find(p => p.id === product.id);
+      if (current) {
+        current.mainImage = value.mainImage;
+        current.images = value.images;
+      }
+    }
+    this.save();
+    console.log(`[Media] Image migration complete for ${pending.length} products.`);
+  }
 
   constructor() {
     this.init();
@@ -186,6 +214,10 @@ class DBManager {
    * Refresh in-memory cache directly from live MySQL database.
    * In Approach 1: Single Source of Truth, all queries fetch directly from MySQL.
    */
+  public hasSyncedFromMysql(): boolean {
+    return this.lastMysqlSyncTime > 0;
+  }
+
   public async refreshFromMysql(force = false): Promise<boolean> {
     if (!isMysqlConfigured()) return false;
     const now = Date.now();
@@ -201,6 +233,13 @@ class DBManager {
     try {
       await this.syncWithMysql();
       this.lastMysqlSyncTime = Date.now();
+      if (!this.imageMigrationStarted) {
+        this.imageMigrationStarted = true;
+        this.migrateProductImages().catch(err => {
+          this.imageMigrationStarted = false;
+          console.error("[Media] Product image migration failed; will retry on next sync:", err);
+        });
+      }
       return true;
     } catch (err) {
       console.error("[Approach 1] Error refreshing directly from MySQL:", err);

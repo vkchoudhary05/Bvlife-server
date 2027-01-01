@@ -24,6 +24,7 @@ import { db } from "./server/dbManager.js";
 import { isMysqlConfigured, getMysqlConfig } from "./server/mysqlClient.js";
 import { authenticateToken, requireAdmin } from "./server/middleware/authMiddleware.js";
 import { rateLimiter } from "./server/middleware/rateLimitMiddleware.js";
+import { serveMedia, absolutizeMediaUrls, externalizeRequestImages } from "./server/mediaStore.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -61,6 +62,23 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '1mb', extended: true }));
 app.use(requestLogger);
 
+// Uploaded images are served from the media store with long-lived caching.
+// Registered before the MySQL refresh below, which images do not need.
+app.get("/api/media/:file", serveMedia);
+
+// JSON responses carry absolute image URLs, because the storefront runs on a
+// different host than this API.
+app.use("/api", absolutizeMediaUrls);
+
+// Admin uploads arrive as Base64; store each image once and keep only its URL.
+// Limited to catalogue content: appointment photos and AI uploads stay private.
+app.use(["/api/products", "/api/blogs", "/api/doctors", "/api/settings"], (req, res, next) => {
+  if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
+    return externalizeRequestImages(req, res, next);
+  }
+  next();
+});
+
 // =========================================================================
 // APPROACH 1: DATABASE-FIRST / SINGLE SOURCE OF TRUTH MIDDLEWARE
 // =========================================================================
@@ -71,7 +89,10 @@ app.use(async (req, res, next) => {
   if (req.path.startsWith("/api") && req.path !== "/api/health") {
     try {
       if (isMysqlConfigured()) {
-        await db.refreshFromMysql(false);
+        // Wait only until the first sync after startup; after that, answer from
+        // memory at once and let the periodic refresh run in the background.
+        const refresh = db.refreshFromMysql(false);
+        if (!db.hasSyncedFromMysql()) await refresh;
       }
     } catch (err) {
       console.warn("MySQL live fetch check warning:", err);

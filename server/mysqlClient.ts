@@ -57,9 +57,22 @@ export async function query(sql: string, params?: any[]): Promise<any> {
   return rows;
 }
 
-export async function initTables(): Promise<void> {
-  if (!isMysqlConfigured()) return;
+let tablesReady = false;
+let tablesInit: Promise<void> | null = null;
 
+/**
+ * Creates and upgrades tables once per process. It used to run on every
+ * 5-second data refresh, re-issuing ALTER TABLE statements against live tables.
+ */
+export async function initTables(): Promise<void> {
+  if (!isMysqlConfigured() || tablesReady) return;
+  if (!tablesInit) {
+    tablesInit = runInitTables().finally(() => { tablesInit = null; });
+  }
+  return tablesInit;
+}
+
+async function runInitTables(): Promise<void> {
   console.log('Initializing MySQL Database Tables (DDL)...');
   try {
     // 1. Users Table
@@ -384,6 +397,17 @@ export async function initTables(): Promise<void> {
       }
     } catch {}
 
+    // Uploaded images, referenced from other tables as /api/media/<id>.<ext>
+    await query(`
+      CREATE TABLE IF NOT EXISTS media (
+        id CHAR(40) PRIMARY KEY,
+        mimeType VARCHAR(100) NOT NULL,
+        data LONGBLOB NOT NULL,
+        createdAt VARCHAR(50) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
+
+    tablesReady = true;
     console.log('MySQL Database Tables verified/created successfully!');
   } catch (error) {
     console.error('Error during MySQL tables DDL setup:', error);
